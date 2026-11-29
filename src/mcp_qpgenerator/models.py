@@ -460,9 +460,9 @@ def validate_completed_markdown_content(content: str) -> list[str]:
 
     warnings: list[str] = []
 
-    # Check for declared total marks
+    # Check for declared total marks (supports plain and bold Markdown like **Max Marks:** 5)
     marks_match = re.search(
-        r"(?:Max(?:imum)?\s*Marks|Total\s*Marks)\s*[:\-]\s*\*?\*?(-?\d+)\b",
+        r"(?:Max(?:imum)?\s*Marks|Total\s*Marks)\*{0,2}\s*[:\-]\s*\*{0,2}\s*(-?\d+)\b",
         content,
         re.IGNORECASE,
     )

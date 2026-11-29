@@ -516,6 +516,16 @@ async def generate_userreference_markdown_handler(
     )
 
 
+def _read_markdown_utf8(md_path: pathlib.Path) -> str:
+    """Read a Markdown file as UTF-8, raising a clear ValueError on encoding errors."""
+    try:
+        return md_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Markdown file '{md_path.name}' is not valid UTF-8 encoded text: {exc}"
+        ) from exc
+
+
 def generate_question_paper(markdown_file_path: str) -> str:
     """
     Internal function: validate a completed Markdown question-paper file, convert it
@@ -528,7 +538,7 @@ def generate_question_paper(markdown_file_path: str) -> str:
         expected_suffixes=(".md",),
         must_exist=True,
     )
-    content = md_path.read_text(encoding="utf-8")
+    content = _read_markdown_utf8(md_path)
     validate_completed_markdown_content(content)
 
     docx_path = convert_markdown_to_docx(md_path)
@@ -545,7 +555,7 @@ async def convert_markdown_to_question_paper_handler(markdown_file_path: str) ->
         expected_suffixes=(".md",),
         must_exist=True,
     )
-    content = await asyncio.to_thread(md_path.read_text, encoding="utf-8")
+    content = await asyncio.to_thread(_read_markdown_utf8, md_path)
     warnings = validate_completed_markdown_content(content)
 
     docx_path_str = await asyncio.to_thread(generate_question_paper, str(md_path))

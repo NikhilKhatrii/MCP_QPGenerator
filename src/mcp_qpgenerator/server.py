@@ -6,6 +6,7 @@ Initializes FastMCP and exposes the tools for markdown generation and email disp
 import logging
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from mcp_qpgenerator.generator import (
@@ -162,7 +163,15 @@ async def convert_markdown_to_question_paper(
     placeholders, empty content, and obvious marks issues, then produces a styled A4 DOCX
     file that remains available for the user without requiring email dispatch.
     """
-    return await convert_markdown_to_question_paper_handler(markdown_file_path=markdown_file_path)
+    try:
+        return await convert_markdown_to_question_paper_handler(markdown_file_path=markdown_file_path)
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error in convert_markdown_to_question_paper")
+        raise ToolError(
+            f"Question paper conversion failed unexpectedly ({type(exc).__name__}): {exc}"
+        ) from exc
 
 
 # ---------------------------------------------------------------------------

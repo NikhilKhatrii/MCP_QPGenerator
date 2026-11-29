@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from docx import Document
 
+from fastmcp.exceptions import ToolError
+
 from mcp_qpgenerator.emailer import convert_and_send_email_sync, validate_generated_docx
 from mcp_qpgenerator.generator import (
     OUTPUT_DIR,
@@ -23,6 +25,7 @@ from mcp_qpgenerator.generator import (
     generate_question_paper,
     generate_userreference_markdown_handler,
 )
+from mcp_qpgenerator.models import validate_completed_markdown_content
 from mcp_qpgenerator.server import mcp
 
 
@@ -462,4 +465,60 @@ def test_end_to_end_default_template_workflow():
     finally:
         md_path.unlink(missing_ok=True)
         docx_path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "Total Marks: 5",
+        "Max Marks: 5",
+        "**Max Marks:** 5",
+        "**Total Marks**: 5",
+        "**Max Marks: 5**",
+        "Maximum Marks: 5",
+    ],
+)
+def test_marks_declaration_formats_recognized(declaration: str):
+    """Regression: bold and plain Max/Total Marks declarations must be detected."""
+    md = (
+        f"{declaration}\n\n"
+        "## Questions\n\n"
+        "1. What is machine learning?\n"
+        "   - A. Option 1\n"
+        "   - B. Option 2\n\n"
+        "[1]\n"
+    )
+    warnings = validate_completed_markdown_content(md)
+    assert not any(
+        "Could not deterministically detect a 'Total Marks' / 'Max Marks' declaration" in w
+        for w in warnings
+    ), f"Failed to detect declaration '{declaration}'; warnings={warnings}"
+
+
+def test_mcp_tool_surfaces_clean_tool_error_on_validation_failure(tmp_path: pathlib.Path):
+    """
+    Regression: MCP tool call must surface a clean ToolError with user-readable message
+    when validation fails, rather than an unhandled ValueError/traceback.
+    """
+    bad_md = tmp_path / "incomplete_template.md"
+    bad_md.write_text("# {{university_name}}\n\n1. Explain AI.\n", encoding="utf-8")
+
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(
+            mcp.call_tool(
+                "convert_markdown_to_question_paper",
+                {"markdown_file_path": str(bad_md)},
+            )
+        )
+    assert "unresolved template placeholders" in str(exc_info.value)
+
+
+def test_non_utf8_markdown_raises_readable_value_error(tmp_path: pathlib.Path):
+    """Regression: non-UTF-8 Markdown file produces a clear ValueError, not raw UnicodeDecodeError."""
+    bad_bytes_md = tmp_path / "latin1.md"
+    bad_bytes_md.write_bytes(b"# Exam\n\nMax Marks: 10\n\n1. Caf\xe9 question \x93test\x94\n")
+
+    with pytest.raises(ValueError) as exc_info:
+        asyncio.run(convert_markdown_to_question_paper_handler(str(bad_bytes_md)))
+    assert "UTF-8" in str(exc_info.value)
 
