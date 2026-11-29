@@ -57,7 +57,10 @@ class HeaderSpec(BaseModel):
 class MetadataTableSpec(BaseModel):
     enabled: bool = True
     num_columns: int = Field(default=2, ge=1, le=6)
+    row_count: int = Field(default=0, ge=0)
     column_widths_inches: list[float] = Field(default_factory=list)
+    cell_alignments: list[Literal["left", "center", "right"]] = Field(default_factory=list)
+    row_template: list[list[str]] = Field(default_factory=list)
     borders: Literal["none", "single"] = "none"
     bold_labels: bool = True
 
@@ -196,20 +199,30 @@ def extract_layout_spec_from_docx(
         heading2_align=h2_align,
     )
 
-    # Logo extraction (first embedded image in document)
+    # Logo extraction (check document body rels first, then section header rels)
     header_spec = HeaderSpec()
-    for rel in doc.part.rels.values():
-        if "image" in rel.reltype:
-            ext = pathlib.Path(rel.target_ref).suffix.lower() or ".png"
-            logo_file = asset_dir / f"{asset_prefix}_logo{ext}"
-            logo_file.write_bytes(rel.target_part.blob)
-            header_spec.logo_path = str(logo_file)
-            header_spec.logo_position = "left"
+    rel_sources = [doc.part.rels.values(), sec0.header.part.rels.values()]
+    for rels in rel_sources:
+        if header_spec.logo_path:
             break
+        for rel in rels:
+            if "image" in rel.reltype:
+                blob = rel.target_part.blob
+                if not blob:
+                    continue
+                ext = pathlib.Path(rel.target_ref).suffix.lower() or ".png"
+                if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+                    ext = ".png"
+                logo_file = asset_dir / f"{asset_prefix}_logo{ext}"
+                logo_file.write_bytes(blob)
+                header_spec.logo_path = str(logo_file)
+                header_spec.logo_position = "left"
+                break
 
-    # Extract extent from first paragraph containing drawing if available
-    if header_spec.logo_path and doc.paragraphs:
-        for p in doc.paragraphs[:5]:
+    # Extract extent from first paragraph or header paragraph containing drawing if available
+    if header_spec.logo_path:
+        candidate_paras = list(doc.paragraphs[:5]) + list(sec0.header.paragraphs[:3])
+        for p in candidate_paras:
             extents = p._p.xpath(".//*[local-name()='extent']")
             if extents:
                 cx = int(extents[0].get("cx", 0)) / 914400
@@ -229,10 +242,28 @@ def extract_layout_spec_from_docx(
                 round(cell.width.inches, 2) if cell.width else 2.0
                 for cell in t0.rows[0].cells
             ]
+            alignments = [
+                _align_from_docx(cell.paragraphs[0].alignment) if cell.paragraphs else "left"
+                for cell in t0.rows[0].cells
+            ]
+            row_tpl: list[list[str]] = []
+            for row in t0.rows:
+                tpl_row: list[str] = []
+                for cell in row.cells:
+                    cell_txt = cell.text.strip().replace("\n", " ")
+                    if ":" in cell_txt:
+                        tpl_row.append(cell_txt.split(":", 1)[0].strip())
+                    else:
+                        tpl_row.append("")
+                row_tpl.append(tpl_row)
+
             meta_spec = MetadataTableSpec(
                 enabled=True,
                 num_columns=ncols,
+                row_count=len(t0.rows),
                 column_widths_inches=widths,
+                cell_alignments=alignments,
+                row_template=row_tpl,
                 borders=_detect_visible_borders(t0),
                 bold_labels=True,
             )
@@ -459,6 +490,26 @@ def _add_page_number_footer(doc: Document, spec: ReferenceLayoutSpec) -> None:
     run._r.append(fld_end)
 
 
+def _try_add_picture(para: Paragraph, spec: ReferenceLayoutSpec) -> bool:
+    """Safely embed logo image; return False and record warning if missing/invalid."""
+    if not spec.header.logo_path:
+        return False
+    logo_p = pathlib.Path(spec.header.logo_path)
+    if not logo_p.is_file():
+        spec.unsupported_features.append(f"Header logo file not found: {spec.header.logo_path}")
+        return False
+    try:
+        para.add_run().add_picture(
+            str(logo_p),
+            width=Inches(spec.header.logo_width_inches),
+            height=Inches(spec.header.logo_height_inches),
+        )
+        return True
+    except Exception as exc:
+        spec.unsupported_features.append(f"Header logo could not be embedded ({type(exc).__name__}): {exc}")
+        return False
+
+
 def _render_header_block(doc: Document, header_lines: list[str], spec: ReferenceLayoutSpec) -> None:
     logo_exists = bool(spec.header.logo_path and pathlib.Path(spec.header.logo_path).is_file())
     usable_width = spec.page.width_inches - spec.page.left_margin_inches - spec.page.right_margin_inches
@@ -484,11 +535,7 @@ def _render_header_block(doc: Document, header_lines: list[str], spec: Reference
         )
         p_logo.paragraph_format.space_before = Pt(0)
         p_logo.paragraph_format.space_after = Pt(0)
-        p_logo.add_run().add_picture(
-            spec.header.logo_path,
-            width=Inches(spec.header.logo_width_inches),
-            height=Inches(spec.header.logo_height_inches),
-        )
+        _try_add_picture(p_logo, spec)
 
         for idx, line in enumerate(header_lines):
             clean_line = re.sub(r"^#{1,3}\s+", "", line.strip())
@@ -686,6 +733,8 @@ def _render_docx_table(
             cell = tbl.rows[r_i].cells[c_i]
             cell.width = Inches(widths[c_i])
             p = cell.paragraphs[0]
+            if c_i < len(spec.metadata_table.cell_alignments):
+                p.alignment = _ALIGN_MAP[spec.metadata_table.cell_alignments[c_i]]
             p.paragraph_format.space_before = Pt(1)
             p.paragraph_format.space_after = Pt(1.5)
             p.paragraph_format.line_spacing = spec.typography.line_spacing
@@ -819,7 +868,7 @@ def render_markdown_with_layout_spec(
             and not in_instructions
             and _parse_metadata_kv(stripped)
         ):
-            kv_items: list[str] = []
+            kv_pairs: list[tuple[str, str]] = []
             j = i
             while j < len(lines):
                 s = lines[j].strip()
@@ -829,16 +878,40 @@ def render_markdown_with_layout_spec(
                 parsed = _parse_metadata_kv(s)
                 if not parsed:
                     break
-                kv_items.append(f"**{parsed[0]}:** {parsed[1]}")
+                kv_pairs.append(parsed)
                 j += 1
-            if len(kv_items) >= 2:
+            if len(kv_pairs) >= 2:
                 ncols = max(1, spec.metadata_table.num_columns)
-                kv_rows: list[list[str]] = []
-                for idx in range(0, len(kv_items), ncols):
-                    chunk = kv_items[idx : idx + ncols]
-                    while len(chunk) < ncols:
-                        chunk.append("")
-                    kv_rows.append(chunk)
+                if spec.metadata_table.row_template:
+                    # Place each parsed Key: Value into its exact (row, col) slot from the reference
+                    kv_rows = [["" for _ in range(ncols)] for _ in spec.metadata_table.row_template]
+                    remaining: list[tuple[str, str]] = []
+                    for key, val in kv_pairs:
+                        placed = False
+                        norm_k = re.sub(r"[^a-z0-9]", "", key.lower())
+                        for r_idx, tpl_row in enumerate(spec.metadata_table.row_template):
+                            for c_idx in range(min(ncols, len(tpl_row))):
+                                tpl_k = re.sub(r"[^a-z0-9]", "", tpl_row[c_idx].lower())
+                                if tpl_k and (tpl_k == norm_k or tpl_k in norm_k or norm_k in tpl_k) and not kv_rows[r_idx][c_idx]:
+                                    kv_rows[r_idx][c_idx] = f"**{key}:** {val}"
+                                    placed = True
+                                    break
+                            if placed:
+                                break
+                        if not placed:
+                            remaining.append((key, val))
+                    for key, val in remaining:
+                        kv_rows.append([f"**{key}:** {val}"] + [""] * (ncols - 1))
+                    # Drop completely empty trailing rows
+                    kv_rows = [r for r in kv_rows if any(c for c in r)]
+                else:
+                    kv_items = [f"**{k}:** {v}" for k, v in kv_pairs]
+                    kv_rows = []
+                    for idx in range(0, len(kv_items), ncols):
+                        chunk = kv_items[idx : idx + ncols]
+                        while len(chunk) < ncols:
+                            chunk.append("")
+                        kv_rows.append(chunk)
                 _render_docx_table(doc, kv_rows, spec)
                 metadata_rendered = True
                 i = j

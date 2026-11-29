@@ -569,14 +569,28 @@ def _load_layout_spec(
     md_path: pathlib.Path,
     layout_spec: dict | str | None = None,
 ) -> ReferenceLayoutSpec | None:
+    spec: ReferenceLayoutSpec | None = None
     if layout_spec is not None:
         if isinstance(layout_spec, str):
-            return ReferenceLayoutSpec.model_validate_json(layout_spec)
-        return ReferenceLayoutSpec.model_validate(layout_spec)
-    sidecar = md_path.with_suffix(".layout.json")
-    if sidecar.exists() and sidecar.is_file():
-        return ReferenceLayoutSpec.model_validate_json(sidecar.read_text(encoding="utf-8"))
-    return None
+            spec = ReferenceLayoutSpec.model_validate_json(layout_spec)
+        else:
+            spec = ReferenceLayoutSpec.model_validate(layout_spec)
+    else:
+        sidecar = md_path.with_suffix(".layout.json")
+        if sidecar.exists() and sidecar.is_file():
+            spec = ReferenceLayoutSpec.model_validate_json(sidecar.read_text(encoding="utf-8"))
+
+    if spec is not None and spec.header.logo_path:
+        raw_logo = pathlib.Path(spec.header.logo_path)
+        candidate = raw_logo if raw_logo.is_absolute() else (OUTPUT_DIR / raw_logo)
+        safe_logo = validate_safe_file_path(
+            str(candidate),
+            expected_suffixes=(".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"),
+            must_exist=True,
+            allowed_dir=OUTPUT_DIR,
+        )
+        spec.header.logo_path = str(safe_logo)
+    return spec
 
 
 def generate_question_paper(

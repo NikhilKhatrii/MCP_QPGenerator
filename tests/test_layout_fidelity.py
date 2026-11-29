@@ -330,3 +330,92 @@ def test_natural_markdown_renders_full_reference_layout_in_docx(tmp_path: pathli
     assert mcq_tbl.rows[0].cells[1].text.strip() == "b. Kernel"
 
 
+def test_logo_extracted_from_docx_persisted_and_rendered(tmp_path: pathlib.Path):
+    """Logo embedded in a reference .docx is extracted to OUTPUT_DIR, saved in .layout.json, and rendered."""
+    logo_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    logo_src = tmp_path / "college_logo.png"
+    logo_src.write_bytes(logo_bytes)
+
+    ref_docx = tmp_path / "with_logo_ref.docx"
+    ref_doc = Document()
+    p_hdr = ref_doc.add_paragraph("Example University")
+    p_hdr.alignment = 1
+    p_hdr.add_run().add_picture(str(logo_src), width=Inches(0.75), height=Inches(0.85))
+    tbl = ref_doc.add_table(rows=2, cols=3)
+    tbl.rows[0].cells[0].text = "Program: MCA"
+    tbl.rows[0].cells[1].text = "Semester: IV"
+    tbl.rows[1].cells[0].text = "Code: MCA401"
+    tbl.rows[1].cells[2].text = "Marks: 35"
+    ref_doc.save(str(ref_docx))
+
+    res = asyncio.run(
+        generate_userreference_markdown_handler(
+            reference_file_path=str(ref_docx),
+            file_prefix="logo_extract_test",
+        )
+    )
+    md_path = _extract_path_after(res, "Reference-based Markdown template created at:", ".md")
+    layout_path = md_path.with_suffix(".layout.json")
+    docx_path = md_path.with_suffix(".docx")
+    spec = ReferenceLayoutSpec.model_validate_json(layout_path.read_text(encoding="utf-8"))
+    extracted_logo = pathlib.Path(spec.header.logo_path)
+    try:
+        assert extracted_logo.exists()
+        assert extracted_logo.resolve().is_relative_to(OUTPUT_DIR.resolve())
+
+        filled = (
+            "# Example University\n\n"
+            "- **Program:** B.Sc.\n"
+            "- **Semester:** IV\n"
+            "- **Code:** CS101\n"
+            "- **Marks:** 35\n\n"
+            "## Instructions:\n\n"
+            "1. Attempt all.\n\n"
+            "# SECTION: A\n\n"
+            "## Q1) Short answer [35]\n\n"
+            "a. Define OS.\n"
+        )
+        md_path.write_text(filled, encoding="utf-8")
+        conv_res = asyncio.run(convert_markdown_to_question_paper_handler(str(md_path)))
+        assert "Question paper DOCX generated successfully at:" in conv_res
+        assert "Could not deterministically detect" not in conv_res
+
+        out_doc = Document(str(docx_path))
+        # Header table has logo drawing
+        assert len(out_doc.tables[0]._tbl.xpath(".//w:drawing")) == 1
+        # Metadata table preserves exact 2x3 row_template cell placement
+        meta_tbl = out_doc.tables[1]
+        assert len(meta_tbl.rows) == 2
+        assert len(meta_tbl.columns) == 3
+        assert "Program:" in meta_tbl.rows[0].cells[0].text
+        assert "Semester:" in meta_tbl.rows[0].cells[1].text
+        assert meta_tbl.rows[0].cells[2].text.strip() == ""
+        assert "Code:" in meta_tbl.rows[1].cells[0].text
+        assert meta_tbl.rows[1].cells[1].text.strip() == ""
+        assert "Marks:" in meta_tbl.rows[1].cells[2].text
+    finally:
+        md_path.unlink(missing_ok=True)
+        layout_path.unlink(missing_ok=True)
+        docx_path.unlink(missing_ok=True)
+        extracted_logo.unlink(missing_ok=True)
+
+
+def test_convert_rejects_logo_outside_output_dir(tmp_path: pathlib.Path):
+    """Security: convert_markdown_to_question_paper rejects logo_path outside OUTPUT_DIR."""
+    outside_logo = tmp_path / "outside.png"
+    outside_logo.write_bytes(b"\x89PNG\r\n\x1a\n")
+    md_file = tmp_path / "paper.md"
+    md_file.write_text("# University\n\nMarks: 10\n\n1. Explain AI. **[10]**\n", encoding="utf-8")
+
+    bad_spec = ReferenceLayoutSpec(
+        header=HeaderSpec(logo_path=str(outside_logo), logo_position="left")
+    )
+    with pytest.raises(ValueError) as exc_info:
+        generate_question_paper(str(md_file), layout_spec=bad_spec.model_dump())
+    assert "outside the MCP output directory" in str(exc_info.value)
+
+

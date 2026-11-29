@@ -433,6 +433,33 @@ def _extract_reliable_question_marks(content: str) -> tuple[int | None, str]:
     return total, f"Parsed visible question/section marks total: {total}."
 
 
+def _extract_declared_total_marks(content: str) -> int | None:
+    """
+    Extract declared total marks from common exam header/metadata formats:
+    'Marks: 35', 'Total Marks: 35', 'Max Marks: 35', 'Maximum Marks – 35',
+    'Total: 35 Marks', or standalone '35 Marks'.
+    Avoids false positives from bracketed question marks like [5], [8], [10].
+    """
+    patterns = (
+        r"(?:Max(?:imum)?\s*Marks|Total\s*Marks|(?<![A-Za-z])Marks)\*{0,2}\s*[:\-–—]\s*\*{0,2}\s*(-?\d+)\b",
+        r"\bTotal\*{0,2}\s*[:\-–—]\s*\*{0,2}\s*(-?\d+)\s*Marks\b",
+    )
+    for pat in patterns:
+        m = re.search(pat, content, re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+
+    # Standalone "<N> Marks" on a non-question line (not bracketed [N])
+    for line in content.splitlines():
+        stripped = line.strip()
+        if re.match(r"^(?:\d+[.)]|Q\d+)", stripped, re.IGNORECASE):
+            continue
+        m = re.match(r"^\*{0,2}(-?\d+)\s*Marks\*{0,2}$", stripped, re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    return None
+
+
 def validate_completed_markdown_content(content: str) -> list[str]:
     """
     Validate a completed Markdown question paper before DOCX conversion.
@@ -460,15 +487,9 @@ def validate_completed_markdown_content(content: str) -> list[str]:
 
     warnings: list[str] = []
 
-    # Check for declared total marks (supports plain and bold Markdown like **Max Marks:** 5)
-    marks_match = re.search(
-        r"(?:Max(?:imum)?\s*Marks|Total\s*Marks)\*{0,2}\s*[:\-]\s*\*{0,2}\s*(-?\d+)\b",
-        content,
-        re.IGNORECASE,
-    )
-    declared_total: int | None = None
-    if marks_match:
-        declared_total = int(marks_match.group(1))
+    # Check for declared total marks
+    declared_total = _extract_declared_total_marks(content)
+    if declared_total is not None:
         if declared_total <= 0:
             raise ValueError(
                 f"Invalid total marks ({declared_total}): Total/Maximum Marks must be a positive integer."

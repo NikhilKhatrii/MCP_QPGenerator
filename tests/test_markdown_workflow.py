@@ -467,12 +467,16 @@ def test_end_to_end_default_template_workflow():
 @pytest.mark.parametrize(
     "declaration",
     [
+        "Marks: 35",
         "Total Marks: 5",
         "Max Marks: 5",
         "**Max Marks:** 5",
         "**Total Marks**: 5",
         "**Max Marks: 5**",
         "Maximum Marks: 5",
+        "Maximum Marks – 35",
+        "Total: 35 Marks",
+        "35 Marks",
     ],
 )
 def test_marks_declaration_formats_recognized(declaration: str):
@@ -490,6 +494,19 @@ def test_marks_declaration_formats_recognized(declaration: str):
         "Could not deterministically detect a 'Total Marks' / 'Max Marks' declaration" in w
         for w in warnings
     ), f"Failed to detect declaration '{declaration}'; warnings={warnings}"
+
+
+def test_question_level_brackets_not_mistaken_for_total_marks():
+    """Bracketed question marks [5], [8], [10] must not be treated as a total-marks declaration."""
+    md = (
+        "# University\n\n"
+        "## Q1) Solve [5]\n\n"
+        "1. Define AI.\n\n"
+        "## Q2) Solve [8]\n\n"
+        "a. Define ML.\n"
+    )
+    warnings = validate_completed_markdown_content(md)
+    assert any("Could not deterministically detect" in w for w in warnings)
 
 
 def test_mcp_tool_surfaces_clean_tool_error_on_validation_failure(tmp_path: pathlib.Path):
