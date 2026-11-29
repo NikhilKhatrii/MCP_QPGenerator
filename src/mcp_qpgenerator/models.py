@@ -522,3 +522,52 @@ def validate_completed_markdown_content(content: str) -> list[str]:
         )
 
     return warnings
+
+
+def validate_reference_isolation(
+    md_content: str,
+    source_identity: dict[str, str],
+    *,
+    confirm_reference_metadata_reuse: bool = False,
+    confirm_reference_logo_reuse: bool = False,
+    has_logo: bool = False,
+) -> tuple[bool, list[str]]:
+    """
+    Enforce reference isolation guardrails server-side:
+    1. Detect when multiple identifying fields from the reference's source_identity
+       appear in the new Markdown without explicit `confirm_reference_metadata_reuse=True`.
+    2. Omit the reference logo if the document's institution differs from (or is
+       unconfirmed against) the reference institution unless `confirm_reference_logo_reuse=True`.
+    Returns (allow_logo, warnings).
+    """
+    warnings: list[str] = []
+    if not source_identity:
+        return True, warnings
+
+    lowered = md_content.lower()
+    matched_fields: list[str] = []
+    for key, val in source_identity.items():
+        v = val.strip().lower()
+        if len(v) >= 5 and v in lowered:
+            matched_fields.append(f"{key}={val!r}")
+
+    if not confirm_reference_metadata_reuse and len(matched_fields) >= 2:
+        raise ValueError(
+            "Reference isolation guardrail triggered: the Markdown contains identifying metadata "
+            f"from the reference document ({', '.join(matched_fields)}) without explicit user "
+            "confirmation. Confirm with the user whether to reuse reference metadata "
+            "(confirm_reference_metadata_reuse=True) or replace it with the user's own exam metadata."
+        )
+
+    allow_logo = True
+    if has_logo and not confirm_reference_logo_reuse:
+        ref_inst = source_identity.get("institution", "").strip().lower()
+        if ref_inst and ref_inst not in lowered:
+            allow_logo = False
+            warnings.append(
+                "Reference logo omitted: document institution differs from (or was not confirmed for) "
+                "the reference institution. Set confirm_reference_logo_reuse=True only if the user "
+                "confirmed reusing the same institution's logo."
+            )
+
+    return allow_logo, warnings

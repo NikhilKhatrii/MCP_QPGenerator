@@ -102,6 +102,10 @@ class ReferenceLayoutSpec(BaseModel):
     sections: SectionSpec = Field(default_factory=SectionSpec)
     footer: FooterSpec = Field(default_factory=FooterSpec)
     unsupported_features: list[str] = Field(default_factory=list)
+    source_identity: dict[str, str] = Field(
+        default_factory=dict,
+        description="Reference-only identifying values (institution/course/code) used solely for leak detection.",
+    )
 
 
 _ALIGN_MAP = {
@@ -324,6 +328,24 @@ def extract_layout_spec_from_docx(
                 footer_align = _align_from_docx(p.alignment)
             break
 
+    # Capture source_identity solely for server-side leak detection (never emitted into .md template)
+    source_identity: dict[str, str] = {}
+    for p in doc.paragraphs[:5]:
+        t = p.text.strip()
+        if t and len(t) >= 6 and "instruction" not in t.lower() and not t.lower().startswith("section"):
+            source_identity.setdefault("institution", t)
+            break
+    if doc.tables:
+        for row in doc.tables[0].rows:
+            for cell in row.cells:
+                ct = cell.text.strip().replace("\n", " ")
+                if ":" in ct:
+                    k, v = ct.split(":", 1)
+                    k_clean = k.strip().lower().replace(" ", "_")
+                    v_clean = v.strip()
+                    if len(v_clean) >= 5 and k_clean not in source_identity:
+                        source_identity[k_clean] = v_clean
+
     # Detect unsupported complex shapes/SmartArt if present
     if doc.element.body.xpath(".//*[local-name()='txbxContent']"):
         unsupported.append("Floating text boxes detected in reference; approximated using structured paragraphs/tables.")
@@ -353,6 +375,7 @@ def extract_layout_spec_from_docx(
             align=footer_align,
         ),
         unsupported_features=unsupported,
+        source_identity=source_identity,
     )
 
     # Build a clean structural Markdown template preserving layout blocks (NO reference questions copied)

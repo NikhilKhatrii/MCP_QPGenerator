@@ -27,6 +27,7 @@ from mcp_qpgenerator.models import (
     GenerateUserReferenceMarkdownArgs,
     validate_completed_markdown_content,
     validate_question_paper_args,
+    validate_reference_isolation,
     validate_safe_file_path,
 )
 
@@ -596,6 +597,8 @@ def _load_layout_spec(
 def generate_question_paper(
     markdown_file_path: str,
     layout_spec: dict | str | None = None,
+    confirm_reference_metadata_reuse: bool = False,
+    confirm_reference_logo_reuse: bool = False,
 ) -> str:
     """
     Internal function: validate a completed Markdown question-paper file, convert it
@@ -614,6 +617,17 @@ def generate_question_paper(
 
     spec = _load_layout_spec(md_path, layout_spec)
     if spec is not None:
+        if spec.source_identity:
+            allow_logo, _ = validate_reference_isolation(
+                content,
+                spec.source_identity,
+                confirm_reference_metadata_reuse=confirm_reference_metadata_reuse,
+                confirm_reference_logo_reuse=confirm_reference_logo_reuse,
+                has_logo=bool(spec.header.logo_path),
+            )
+            if not allow_logo:
+                spec.header.logo_path = ""
+                spec.header.logo_position = "none"
         docx_path = md_path.with_suffix(".docx")
         render_markdown_with_layout_spec(content, spec, docx_path)
         validate_generated_docx(docx_path)
@@ -626,6 +640,8 @@ def generate_question_paper(
 async def convert_markdown_to_question_paper_handler(
     markdown_file_path: str,
     layout_spec: dict | str | None = None,
+    confirm_reference_metadata_reuse: bool = False,
+    confirm_reference_logo_reuse: bool = False,
 ) -> str:
     """
     MCP tool handler that validates a completed Markdown file, invokes the internal
@@ -639,7 +655,24 @@ async def convert_markdown_to_question_paper_handler(
     content = await asyncio.to_thread(_read_markdown_utf8, md_path)
     warnings = validate_completed_markdown_content(content)
 
-    docx_path_str = await asyncio.to_thread(generate_question_paper, str(md_path), layout_spec)
+    spec = await asyncio.to_thread(_load_layout_spec, md_path, layout_spec)
+    if spec is not None and spec.source_identity:
+        _, ref_warnings = validate_reference_isolation(
+            content,
+            spec.source_identity,
+            confirm_reference_metadata_reuse=confirm_reference_metadata_reuse,
+            confirm_reference_logo_reuse=confirm_reference_logo_reuse,
+            has_logo=bool(spec.header.logo_path),
+        )
+        warnings.extend(ref_warnings)
+
+    docx_path_str = await asyncio.to_thread(
+        generate_question_paper,
+        str(md_path),
+        layout_spec,
+        confirm_reference_metadata_reuse,
+        confirm_reference_logo_reuse,
+    )
 
     warning_block = ""
     if warnings:
