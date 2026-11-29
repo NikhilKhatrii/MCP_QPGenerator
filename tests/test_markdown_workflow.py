@@ -19,6 +19,7 @@ from fastmcp.exceptions import ToolError
 from mcp_qpgenerator.emailer import convert_and_send_email_sync, validate_generated_docx
 from mcp_qpgenerator.generator import (
     OUTPUT_DIR,
+    _extract_docx_to_markdown,
     cleanup_stale_temp_files,
     convert_markdown_to_question_paper_handler,
     generate_default_markdown_handler,
@@ -114,15 +115,18 @@ def test_docx_fallback_extraction(tmp_path: pathlib.Path):
         generate_userreference_markdown_handler(reference_file_path=str(ref_docx))
     )
     md_path = _extract_path_after(result, "Reference-based Markdown template created at:", ".md")
+    layout_path = md_path.with_suffix(".layout.json")
     try:
         assert md_path.exists()
-        assert "Fallback DOCX extraction completed via python-docx" in result
-        content = md_path.read_text(encoding="utf-8")
-        assert "# Example University" in content
-        assert "Subject: Operating Systems" in content
-        assert "| Part A | 20 |" in content
+        assert layout_path.exists()
+        assert "Extracted structural Markdown and ReferenceLayoutSpec from DOCX" in result
+        raw_extracted = _extract_docx_to_markdown(ref_docx)
+        assert "# Example University" in raw_extracted
+        assert "Subject: Operating Systems" in raw_extracted
+        assert "| Part A | 20 |" in raw_extracted
     finally:
         md_path.unlink(missing_ok=True)
+        layout_path.unlink(missing_ok=True)
 
 
 def test_pdf_fallback_without_library_explains_ai_vision(tmp_path: pathlib.Path):
@@ -417,19 +421,12 @@ def test_p1_docx_fallback_preserves_interleaved_paragraph_table_order(tmp_path: 
     t2.cell(0, 1).text = "20"
     doc.save(str(ref_docx))
 
-    res = asyncio.run(
-        generate_userreference_markdown_handler(reference_file_path=str(ref_docx))
-    )
-    md_path = _extract_path_after(res, "Reference-based Markdown template created at:", ".md")
-    try:
-        content = md_path.read_text(encoding="utf-8")
-        idx_p1 = content.index("FIRST_PARAGRAPH_MARKER")
-        idx_t1 = content.index("TABLE_ONE_CELL")
-        idx_p2 = content.index("SECOND_PARAGRAPH_MARKER")
-        idx_t2 = content.index("TABLE_TWO_CELL")
-        assert idx_p1 < idx_t1 < idx_p2 < idx_t2
-    finally:
-        md_path.unlink(missing_ok=True)
+    content = _extract_docx_to_markdown(ref_docx)
+    idx_p1 = content.index("FIRST_PARAGRAPH_MARKER")
+    idx_t1 = content.index("TABLE_ONE_CELL")
+    idx_p2 = content.index("SECOND_PARAGRAPH_MARKER")
+    idx_t2 = content.index("TABLE_TWO_CELL")
+    assert idx_p1 < idx_t1 < idx_p2 < idx_t2
 
 
 def test_end_to_end_default_template_workflow():

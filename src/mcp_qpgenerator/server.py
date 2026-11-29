@@ -130,6 +130,13 @@ async def generate_userreference_markdown(
         default="reference_template",
         description="Optional short prefix for the generated template filename.",
     ),
+    layout_spec: dict | str | None = Field(
+        default=None,
+        description=(
+            "Optional ReferenceLayoutSpec JSON/dict describing page geometry, typography, "
+            "metadata table columns, MCQ option layout, marks alignment, and footer."
+        ),
+    ),
 ) -> str:
     """
     Create a reusable Markdown template file from a user-supplied reference question paper.
@@ -143,6 +150,7 @@ async def generate_userreference_markdown(
         reference_markdown=reference_markdown,
         reference_file_path=reference_file_path,
         file_prefix=file_prefix,
+        layout_spec=layout_spec,
     )
 
 
@@ -155,16 +163,23 @@ async def convert_markdown_to_question_paper(
         ...,
         description="Path to the completed .md question-paper file ready for validation and DOCX conversion.",
     ),
+    layout_spec: dict | str | None = Field(
+        default=None,
+        description="Optional ReferenceLayoutSpec JSON/dict; if omitted, auto-loads sidecar .layout.json if present.",
+    ),
 ) -> str:
     """
     Validate a completed Markdown question-paper file and convert it to a styled DOCX.
 
     Invokes the internal `generate_question_paper` pipeline to check for unresolved
-    placeholders, empty content, and obvious marks issues, then produces a styled A4 DOCX
-    file that remains available for the user without requiring email dispatch.
+    placeholders, empty content, and obvious marks issues, then produces a styled DOCX
+    file (honoring any extracted ReferenceLayoutSpec) that remains available for the user.
     """
     try:
-        return await convert_markdown_to_question_paper_handler(markdown_file_path=markdown_file_path)
+        return await convert_markdown_to_question_paper_handler(
+            markdown_file_path=markdown_file_path,
+            layout_spec=layout_spec,
+        )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise ToolError(str(exc)) from exc
     except Exception as exc:
