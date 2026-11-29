@@ -9,6 +9,7 @@ import re
 import smtplib
 import subprocess
 import logging
+import uuid
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -24,7 +25,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Mm, Pt, RGBColor
 
 from mcp_qpgenerator.generator import OUTPUT_DIR
-from mcp_qpgenerator.models import SendEmailArgs
+from mcp_qpgenerator.models import SendEmailArgs, validate_safe_file_path
 
 logger = logging.getLogger("mcp_qpgenerator.emailer")
 
@@ -54,9 +55,10 @@ def _set_font(style, size: int, bold: bool | None = None) -> None:
             del rfonts.attrib[qn(attr)]
 
 
-def _build_reference_docx() -> pathlib.Path:
-    """Create a pandoc reference.docx with exam-paper styling and margins."""
-    ref_path = OUTPUT_DIR / "qp_reference.docx"
+def _build_reference_docx(ref_path: pathlib.Path | None = None) -> pathlib.Path:
+    """Create a unique pandoc reference.docx with exam-paper styling and margins."""
+    if ref_path is None:
+        ref_path = OUTPUT_DIR / f"_ref_{uuid.uuid4().hex[:8]}.docx"
 
     with open(ref_path, "wb") as f:
         subprocess.run(
@@ -198,28 +200,32 @@ def _postprocess_docx(docx_path: pathlib.Path) -> None:
     doc.save(str(docx_path))
 
 
-def convert_and_send_email_sync(
-    markdown_file_path: str,
-    recipients: list[str],
-    subject: str,
-    body: str,
-) -> str:
-    """Synchronous core logic for DOCX conversion, email sending, and file cleanup."""
-    gmail_address = os.environ.get("GMAIL_ADDRESS")
-    gmail_password = os.environ.get("GMAIL_APP_PASSWORD")
-    if not gmail_address or not gmail_password:
-        raise RuntimeError(
-            "Missing email credentials: ensure GMAIL_ADDRESS and "
-            "GMAIL_APP_PASSWORD are set in environment"
-        )
+def validate_generated_docx(docx_path: pathlib.Path) -> None:
+    """Verify that the generated DOCX exists, is non-empty, and opens cleanly."""
+    if not docx_path.exists() or not docx_path.is_file():
+        raise RuntimeError(f"Generated DOCX file was not created: {docx_path}")
+    if docx_path.stat().st_size == 0:
+        raise RuntimeError(f"Generated DOCX file is empty: {docx_path}")
 
-    md_path = pathlib.Path(markdown_file_path)
-    if not md_path.exists():
-        raise FileNotFoundError(f"Markdown file not found: {markdown_file_path}")
+    doc = Document(str(docx_path))
+    has_text = any(p.text.strip() for p in doc.paragraphs) or any(
+        cell.text.strip()
+        for table in doc.tables
+        for row in table.rows
+        for cell in row.cells
+    )
+    if not has_text:
+        raise RuntimeError(f"Generated DOCX contains no readable text content: {docx_path}")
 
-    docx_path = md_path.with_suffix(".docx")
+
+def convert_markdown_to_docx(
+    md_path: pathlib.Path,
+    output_docx_path: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """Convert a Markdown file to a styled A4 DOCX and validate the output."""
+    docx_path = output_docx_path or md_path.with_suffix(".docx")
+    ref_docx = _build_reference_docx()
     try:
-        ref_docx = _build_reference_docx()
         pypandoc.convert_file(
             str(md_path),
             "docx",
@@ -228,7 +234,46 @@ def convert_and_send_email_sync(
             extra_args=[f"--reference-doc={ref_docx}"],
         )
         _postprocess_docx(docx_path)
+        validate_generated_docx(docx_path)
+        return docx_path
+    finally:
+        if ref_docx.exists():
+            try:
+                ref_docx.unlink()
+            except Exception:
+                pass
 
+
+def convert_and_send_email_sync(
+    markdown_file_path: str,
+    recipients: list[str],
+    subject: str,
+    body: str,
+) -> str:
+    """Synchronous core logic for DOCX conversion, email sending, and file cleanup."""
+    # Validate path ownership before checking credentials or touching any file
+    md_path = validate_safe_file_path(
+        markdown_file_path,
+        expected_suffixes=(".md",),
+        must_exist=True,
+        allowed_dir=OUTPUT_DIR,
+    )
+
+    gmail_address = os.environ.get("GMAIL_ADDRESS")
+    gmail_password = os.environ.get("GMAIL_APP_PASSWORD")
+    if not gmail_address or not gmail_password:
+        raise RuntimeError(
+            "Missing email credentials: ensure GMAIL_ADDRESS and "
+            "GMAIL_APP_PASSWORD are set in environment"
+        )
+
+    docx_path = md_path.with_suffix(".docx")
+    docx_existed_before_send = docx_path.exists()
+    try:
+        # Preserve a DOCX already generated for the user (e.g. via convert_markdown_to_question_paper).
+        # Only create a transient DOCX when no pre-rendered file exists.
+        if not docx_existed_before_send:
+            convert_markdown_to_docx(md_path, docx_path)
         msg = MIMEMultipart()
         msg["From"] = gmail_address
         msg["To"] = ", ".join(recipients)
@@ -249,13 +294,19 @@ def convert_and_send_email_sync(
             server.login(gmail_address, gmail_password)
             server.sendmail(gmail_address, recipients, msg.as_string())
     finally:
-        # Immediately delete temporary files to clean up disk space
-        if md_path.exists():
+        # Clean up only MCP-owned files inside OUTPUT_DIR.
+        # Do NOT delete a final DOCX that already existed prior to send_email.
+        output_root = OUTPUT_DIR.resolve()
+        if md_path.exists() and md_path.resolve().is_relative_to(output_root):
             try:
                 md_path.unlink()
             except Exception:
                 pass
-        if docx_path.exists():
+        if (
+            not docx_existed_before_send
+            and docx_path.exists()
+            and docx_path.resolve().is_relative_to(output_root)
+        ):
             try:
                 docx_path.unlink()
             except Exception:

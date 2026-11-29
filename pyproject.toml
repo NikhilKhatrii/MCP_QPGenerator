@@ -16,6 +16,11 @@ dependencies = [
     "python-dotenv>=1.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
 
 [project.scripts]
 mcp-question-paper = "mcp_qpgenerator:main"
