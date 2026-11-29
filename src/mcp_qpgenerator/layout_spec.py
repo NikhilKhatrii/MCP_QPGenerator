@@ -463,19 +463,26 @@ def _render_header_block(doc: Document, header_lines: list[str], spec: Reference
     logo_exists = bool(spec.header.logo_path and pathlib.Path(spec.header.logo_path).is_file())
     usable_width = spec.page.width_inches - spec.page.left_margin_inches - spec.page.right_margin_inches
 
-    if logo_exists and spec.header.logo_position == "left":
-        table = doc.add_table(rows=1, cols=2)
+    if logo_exists and spec.header.logo_position in ("left", "right"):
+        # Use a symmetric 3-column borderless table [side, center, side] so that
+        # the center column remains mathematically centered on the page.
+        table = doc.add_table(rows=1, cols=3)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
         _set_table_borders(table, "none")
-        logo_col_w = min(spec.header.logo_width_inches + 0.25, usable_width * 0.28)
-        text_col_w = usable_width - logo_col_w
-        c0, c1 = table.rows[0].cells
-        c0.width = Inches(logo_col_w)
-        c1.width = Inches(text_col_w)
+        side_w = min(spec.header.logo_width_inches + 0.15, usable_width * 0.22)
+        center_w = max(usable_width - 2 * side_w, usable_width * 0.5)
+        c_left, c_center, c_right = table.rows[0].cells
+        c_left.width = Inches(side_w)
+        c_center.width = Inches(center_w)
+        c_right.width = Inches(side_w)
 
-        p_logo = c0.paragraphs[0]
-        p_logo.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        logo_cell = c_left if spec.header.logo_position == "left" else c_right
+        p_logo = logo_cell.paragraphs[0]
+        p_logo.alignment = (
+            WD_ALIGN_PARAGRAPH.LEFT if spec.header.logo_position == "left" else WD_ALIGN_PARAGRAPH.RIGHT
+        )
+        p_logo.paragraph_format.space_before = Pt(0)
         p_logo.paragraph_format.space_after = Pt(0)
         p_logo.add_run().add_picture(
             spec.header.logo_path,
@@ -484,13 +491,15 @@ def _render_header_block(doc: Document, header_lines: list[str], spec: Reference
         )
 
         for idx, line in enumerate(header_lines):
-            p = c1.paragraphs[0] if idx == 0 else c1.add_paragraph()
+            clean_line = re.sub(r"^#{1,3}\s+", "", line.strip())
+            p = c_center.paragraphs[0] if idx == 0 else c_center.add_paragraph()
             p.alignment = _ALIGN_MAP[spec.header.text_align]
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(1.5)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(
                 p,
-                line,
+                clean_line,
                 spec.typography.font_family,
                 spec.typography.heading1_size_pt,
                 base_bold=spec.header.bold_lines,
@@ -505,17 +514,30 @@ def _render_header_block(doc: Document, header_lines: list[str], spec: Reference
                 height=Inches(spec.header.logo_height_inches),
             )
         for line in header_lines:
+            clean_line = re.sub(r"^#{1,3}\s+", "", line.strip())
             p = doc.add_paragraph()
             p.alignment = _ALIGN_MAP[spec.header.text_align]
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(1.5)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(
                 p,
-                line,
+                clean_line,
                 spec.typography.font_family,
                 spec.typography.heading1_size_pt,
                 base_bold=spec.header.bold_lines,
             )
+
+
+def _set_cell_margins(cell, left_in: float = 0.02, right_in: float = 0.04) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    tc_mar = parse_xml(
+        f'<w:tcMar {nsdecls("w")}>'
+        f'<w:left w:w="{int(left_in * 1440)}" w:type="dxa"/>'
+        f'<w:right w:w="{int(right_in * 1440)}" w:type="dxa"/>'
+        "</w:tcMar>"
+    )
+    tc_pr.append(tc_mar)
 
 
 def _render_mcq_options(doc: Document, options: list[str], spec: ReferenceLayoutSpec) -> None:
@@ -528,13 +550,15 @@ def _render_mcq_options(doc: Document, options: list[str], spec: ReferenceLayout
         table.alignment = WD_TABLE_ALIGNMENT.LEFT
         table.autofit = False
         _set_table_borders(table, "none")
-        col_w = (usable_width - 0.25) / len(options)
+        col_w = usable_width / len(options)
         for idx, opt in enumerate(options):
             cell = table.rows[0].cells[idx]
             cell.width = Inches(col_w)
+            _set_cell_margins(cell, left_in=0.02, right_in=0.04)
             p = cell.paragraphs[0]
             p.paragraph_format.space_before = Pt(1)
             p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(p, opt, spec.typography.font_family, spec.typography.body_size_pt)
     elif layout == "two_column" and len(options) >= 2:
         rows_needed = (len(options) + 1) // 2
@@ -542,14 +566,16 @@ def _render_mcq_options(doc: Document, options: list[str], spec: ReferenceLayout
         table.alignment = WD_TABLE_ALIGNMENT.LEFT
         table.autofit = False
         _set_table_borders(table, "none")
-        col_w = (usable_width - 0.25) / 2
+        col_w = usable_width / 2
         for idx, opt in enumerate(options):
             r_i, c_i = divmod(idx, 2)
             cell = table.rows[r_i].cells[c_i]
             cell.width = Inches(col_w)
+            _set_cell_margins(cell, left_in=0.02, right_in=0.04)
             p = cell.paragraphs[0]
             p.paragraph_format.space_before = Pt(1)
             p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(p, opt, spec.typography.font_family, spec.typography.body_size_pt)
     else:
         for opt in options:
@@ -557,6 +583,7 @@ def _render_mcq_options(doc: Document, options: list[str], spec: ReferenceLayout
             p.paragraph_format.left_indent = Inches(spec.question_layout.subquestion_indent_inches)
             p.paragraph_format.space_before = Pt(1)
             p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(p, opt, spec.typography.font_family, spec.typography.body_size_pt)
 
 
@@ -573,6 +600,105 @@ def _split_mcq_options(line: str) -> list[str] | None:
     if len(parts) >= 2 and re.match(r"^a[.)]\s+", parts[0], re.IGNORECASE):
         return [p.strip() for p in parts if p.strip()]
     return None
+
+
+def _strip_heading_or_bold(text: str) -> str:
+    cleaned = re.sub(r"^#{1,4}\s+", "", text.strip())
+    if cleaned.startswith("**") and cleaned.endswith("**") and cleaned.count("**") == 2:
+        cleaned = cleaned[2:-2].strip()
+    return cleaned
+
+
+def _is_section_heading(stripped: str, *, allow_generic_h1: bool = True) -> str | None:
+    """Return section title if line is a section/part heading (# ..., ## SECTION: ..., **SECTION: A**)."""
+    plain = _strip_heading_or_bold(stripped)
+    if re.match(r"^(?:SECTION|PART)\s*[:\-]?\s*[A-Z0-9]+\b", plain, re.IGNORECASE):
+        return plain
+    if allow_generic_h1 and stripped.startswith("# "):
+        return stripped[2:].strip()
+    return None
+
+
+def _is_instructions_heading(stripped: str) -> str | None:
+    """Return heading text if line is an Instructions heading."""
+    plain = _strip_heading_or_bold(stripped)
+    if re.match(r"^(?:general\s+)?instructions(?:\s+to\s+the\s+candidate)?\s*:?$", plain, re.IGNORECASE):
+        return plain
+    return None
+
+
+_METADATA_KEY_RE = re.compile(
+    r"^(?:[-*]\s+)?(?:\*\*)?([A-Za-z][A-Za-z0-9 ()/.-]{1,35}?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)$"
+)
+
+
+def _parse_metadata_kv(stripped: str) -> tuple[str, str] | None:
+    """Parse a 'Key: Value' or '- **Key:** Value' metadata line into (key, value)."""
+    m = _METADATA_KEY_RE.match(stripped)
+    if not m:
+        return None
+    key = m.group(1).strip()
+    val = m.group(2).strip()
+    if key.lower().startswith(("q1", "q2", "q3", "q4", "q5", "section", "part", "instruction")):
+        return None
+    return key, val
+
+
+def _extract_trailing_marks(text: str) -> tuple[str, str] | None:
+    """Extract trailing [5], **[5]**, or [5]** from a heading or question line."""
+    m = re.search(r"(\*{0,2}\[\d+\]\*{0,2})\s*$", text)
+    if not m:
+        return None
+    left = text[: m.start()].rstrip()
+    marks = m.group(1).replace("*", "").strip()
+    # Balance unclosed ** if the entire line was wrapped like **Q1) ... [5]**
+    if left.startswith("**") and left.count("**") % 2 == 1:
+        left = left + "**"
+    return left, marks
+
+
+def _render_docx_table(
+    doc: Document,
+    table_rows: list[list[str]],
+    spec: ReferenceLayoutSpec,
+) -> None:
+    if not table_rows:
+        return
+    ncols = max(len(r) for r in table_rows)
+    usable_width = spec.page.width_inches - spec.page.left_margin_inches - spec.page.right_margin_inches
+    tbl = doc.add_table(rows=len(table_rows), cols=ncols)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = False
+    _set_table_borders(tbl, spec.metadata_table.borders)
+
+    # Compute column widths (use spec.metadata_table.column_widths_inches if matching, else even)
+    if len(spec.metadata_table.column_widths_inches) == ncols:
+        widths = list(spec.metadata_table.column_widths_inches)
+    else:
+        widths = [usable_width / ncols] * ncols
+    total_w = sum(widths)
+    if total_w > usable_width:
+        scale = usable_width / total_w
+        widths = [w * scale for w in widths]
+
+    for r_i, row_vals in enumerate(table_rows):
+        for c_i in range(ncols):
+            cell = tbl.rows[r_i].cells[c_i]
+            cell.width = Inches(widths[c_i])
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1.5)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
+            val = row_vals[c_i] if c_i < len(row_vals) else ""
+            if val:
+                if spec.metadata_table.bold_labels and "**" not in val and ":" in val:
+                    label, rest = val.split(":", 1)
+                    val = f"**{label}:**{rest}"
+                _add_inline_runs(
+                    p, val, spec.typography.font_family, spec.typography.body_size_pt
+                )
+    sp = doc.add_paragraph()
+    sp.paragraph_format.space_after = Pt(4)
 
 
 def render_markdown_with_layout_spec(
@@ -599,6 +725,7 @@ def render_markdown_with_layout_spec(
     normal.font.name = spec.typography.font_family
     normal.font.size = Pt(spec.typography.body_size_pt)
     normal.font.color.rgb = RGBColor(0, 0, 0)
+    normal.paragraph_format.line_spacing = spec.typography.line_spacing
 
     _add_page_number_footer(doc, spec)
 
@@ -607,12 +734,15 @@ def render_markdown_with_layout_spec(
     in_instructions = False
     instr_counter = 0
     section_count = 0
+    header_rendered = False
+    metadata_rendered = False
+    last_was_numbered_question = False
 
     while i < len(lines):
         line = lines[i].rstrip()
         stripped = line.strip()
 
-        # Header block
+        # Explicit header block
         if stripped == "<!-- HEADER_BLOCK -->":
             i += 1
             header_lines: list[str] = []
@@ -621,6 +751,7 @@ def render_markdown_with_layout_spec(
                     header_lines.append(lines[i].strip())
                 i += 1
             _render_header_block(doc, header_lines, spec)
+            header_rendered = True
             spacer = doc.add_paragraph()
             spacer.paragraph_format.space_after = Pt(4)
             i += 1
@@ -630,7 +761,44 @@ def render_markdown_with_layout_spec(
             i += 1
             continue
 
-        # Markdown table
+        # Implicit header block at top of document (before metadata/instructions/sections)
+        if (
+            not header_rendered
+            and not metadata_rendered
+            and section_count == 0
+            and not stripped.startswith("|")
+            and not _is_section_heading(stripped, allow_generic_h1=False)
+            and not _is_instructions_heading(stripped)
+            and not _parse_metadata_kv(stripped)
+            and (spec.header.logo_path or spec.header.text_align == "center")
+        ):
+            auto_header: list[str] = []
+            while i < len(lines):
+                s = lines[i].strip()
+                if not s:
+                    i += 1
+                    if auto_header:
+                        break
+                    continue
+                if (
+                    s.startswith("|")
+                    or _is_section_heading(s, allow_generic_h1=False)
+                    or _is_instructions_heading(s)
+                    or _parse_metadata_kv(s)
+                ):
+                    break
+                auto_header.append(s)
+                i += 1
+                if len(auto_header) >= 6:
+                    break
+            if auto_header:
+                _render_header_block(doc, auto_header, spec)
+                header_rendered = True
+                sp = doc.add_paragraph()
+                sp.paragraph_format.space_after = Pt(4)
+                continue
+
+        # Markdown pipe table
         if stripped.startswith("|") and stripped.endswith("|"):
             table_rows: list[list[str]] = []
             while i < len(lines) and lines[i].strip().startswith("|"):
@@ -639,34 +807,47 @@ def render_markdown_with_layout_spec(
                 if not all(re.fullmatch(r"[:\- ]+", c or "-") for c in cells):
                     table_rows.append(cells)
                 i += 1
-            if table_rows:
-                ncols = max(len(r) for r in table_rows)
-                tbl = doc.add_table(rows=len(table_rows), cols=ncols)
-                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                tbl.autofit = False
-                _set_table_borders(tbl, spec.metadata_table.borders)
-                for r_i, row_vals in enumerate(table_rows):
-                    for c_i in range(ncols):
-                        cell = tbl.rows[r_i].cells[c_i]
-                        if c_i < len(spec.metadata_table.column_widths_inches):
-                            cell.width = Inches(spec.metadata_table.column_widths_inches[c_i])
-                        p = cell.paragraphs[0]
-                        p.paragraph_format.space_before = Pt(1)
-                        p.paragraph_format.space_after = Pt(1)
-                        val = row_vals[c_i] if c_i < len(row_vals) else ""
-                        if val:
-                            _add_inline_runs(
-                                p, val, spec.typography.font_family, spec.typography.body_size_pt
-                            )
-                sp = doc.add_paragraph()
-                sp.paragraph_format.space_after = Pt(4)
+            _render_docx_table(doc, table_rows, spec)
+            metadata_rendered = True
             continue
 
-        # Section heading (# ...)
-        if stripped.startswith("# "):
-            heading_text = stripped[2:].strip()
-            if spec.sections.uppercase:
-                heading_text = heading_text.upper()
+        # Key-Value metadata block before instructions/sections -> build real DOCX table
+        if (
+            spec.metadata_table.enabled
+            and not metadata_rendered
+            and section_count == 0
+            and not in_instructions
+            and _parse_metadata_kv(stripped)
+        ):
+            kv_items: list[str] = []
+            j = i
+            while j < len(lines):
+                s = lines[j].strip()
+                if not s:
+                    j += 1
+                    continue
+                parsed = _parse_metadata_kv(s)
+                if not parsed:
+                    break
+                kv_items.append(f"**{parsed[0]}:** {parsed[1]}")
+                j += 1
+            if len(kv_items) >= 2:
+                ncols = max(1, spec.metadata_table.num_columns)
+                kv_rows: list[list[str]] = []
+                for idx in range(0, len(kv_items), ncols):
+                    chunk = kv_items[idx : idx + ncols]
+                    while len(chunk) < ncols:
+                        chunk.append("")
+                    kv_rows.append(chunk)
+                _render_docx_table(doc, kv_rows, spec)
+                metadata_rendered = True
+                i = j
+                continue
+
+        # Section heading (# ... or ## SECTION: A or **SECTION: A**)
+        sec_title = _is_section_heading(stripped)
+        if sec_title is not None:
+            heading_text = sec_title.upper() if spec.sections.uppercase else sec_title
             in_instructions = False
             section_count += 1
             p = doc.add_paragraph()
@@ -675,6 +856,7 @@ def render_markdown_with_layout_spec(
             p.alignment = _ALIGN_MAP[spec.sections.align]
             p.paragraph_format.space_before = Pt(8)
             p.paragraph_format.space_after = Pt(4)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(
                 p,
                 heading_text,
@@ -685,20 +867,39 @@ def render_markdown_with_layout_spec(
             i += 1
             continue
 
-        # Sub-heading (## ...): instructions heading or Q-group heading with optional right-aligned [marks]
-        if stripped.startswith("## "):
-            heading_text = stripped[3:].strip()
-            in_instructions = "instruction" in heading_text.lower()
-            if in_instructions:
-                instr_counter = 0
+        # Instructions heading (## Instructions... or **Instructions...** or plain)
+        instr_heading = _is_instructions_heading(stripped)
+        if instr_heading is not None:
+            in_instructions = True
+            instr_counter = 0
             p = doc.add_paragraph()
             p.alignment = _ALIGN_MAP[spec.typography.heading2_align]
             p.paragraph_format.space_before = Pt(6)
             p.paragraph_format.space_after = Pt(3)
-            marks_m = re.search(r"(\[\d+\])\s*$", heading_text)
-            if marks_m and spec.question_layout.marks_alignment == "right":
-                left_part = heading_text[: marks_m.start()].rstrip()
-                marks_part = marks_m.group(1)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
+            _add_inline_runs(
+                p,
+                instr_heading,
+                spec.typography.font_family,
+                spec.typography.heading2_size_pt,
+                base_bold=spec.instructions.heading_bold,
+            )
+            i += 1
+            continue
+
+        # Sub-heading (## ... / ### ...) with optional right-aligned [marks]
+        if stripped.startswith("## ") or stripped.startswith("### "):
+            last_was_numbered_question = False
+            heading_text = re.sub(r"^#{2,3}\s+", "", stripped)
+            in_instructions = False
+            p = doc.add_paragraph()
+            p.alignment = _ALIGN_MAP[spec.typography.heading2_align]
+            p.paragraph_format.space_before = Pt(6)
+            p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
+            marks_split = _extract_trailing_marks(heading_text)
+            if marks_split and spec.question_layout.marks_alignment == "right":
+                left_part, marks_part = marks_split
                 p.paragraph_format.tab_stops.add_tab_stop(usable_width, WD_TAB_ALIGNMENT.RIGHT)
                 _add_inline_runs(
                     p,
@@ -720,21 +921,6 @@ def render_markdown_with_layout_spec(
             i += 1
             continue
 
-        # ### heading
-        if stripped.startswith("### "):
-            p = doc.add_paragraph()
-            p.paragraph_format.space_before = Pt(5)
-            p.paragraph_format.space_after = Pt(3)
-            _add_inline_runs(
-                p,
-                stripped[4:].strip(),
-                spec.typography.font_family,
-                spec.typography.heading2_size_pt,
-                base_bold=True,
-            )
-            i += 1
-            continue
-
         # MCQ inline / pipe options
         mcq_opts = _split_mcq_options(stripped)
         if mcq_opts:
@@ -742,26 +928,59 @@ def render_markdown_with_layout_spec(
             i += 1
             continue
 
-        # Instructions items
+        # Instructions items (numbered or bulleted, splitting flattened inline items if needed)
         if in_instructions and re.match(r"^(?:\d+[.)]|[-*])\s+", stripped):
-            item_text = re.sub(r"^(?:\d+[.)]|[-*])\s+", "", stripped)
-            instr_counter += 1
-            sep = ")" if spec.instructions.numbering_style.endswith(")") else "."
-            prefix = f"{instr_counter}{sep} "
-            p = doc.add_paragraph()
-            p.paragraph_format.left_indent = Inches(spec.instructions.left_indent_inches)
-            p.paragraph_format.space_before = Pt(1)
-            p.paragraph_format.space_after = Pt(2)
-            _add_inline_runs(
-                p,
-                prefix + item_text,
-                spec.typography.font_family,
-                spec.typography.body_size_pt,
-                base_bold=spec.instructions.bold,
-                base_italic=spec.instructions.italic,
-            )
+            sub_items = re.split(r"\s+(?=\d+[.)]\s+)", stripped)
+            for raw_item in sub_items:
+                item_text = re.sub(r"^(?:\d+[.)]|[-*])\s+", "", raw_item.strip())
+                if not item_text:
+                    continue
+                instr_counter += 1
+                sep = ")" if spec.instructions.numbering_style.endswith(")") else "."
+                prefix = f"{instr_counter}{sep} "
+                p = doc.add_paragraph()
+                p.paragraph_format.left_indent = Inches(spec.instructions.left_indent_inches)
+                p.paragraph_format.space_before = Pt(1.5)
+                p.paragraph_format.space_after = Pt(2.5)
+                p.paragraph_format.line_spacing = spec.typography.line_spacing
+                _add_inline_runs(
+                    p,
+                    prefix + item_text,
+                    spec.typography.font_family,
+                    spec.typography.body_size_pt,
+                    base_bold=spec.instructions.bold,
+                    base_italic=spec.instructions.italic,
+                )
             i += 1
             continue
+
+        # Consecutive MCQ options across multiple lines (only right after a numbered question 1./2.)
+        if last_was_numbered_question and re.match(r"^(?:[-*]\s+)?a[.)]\s+", stripped, re.IGNORECASE):
+            grouped_opts: list[str] = []
+            j = i
+            expected_letters = ["a", "b", "c", "d"]
+            while j < len(lines) and len(grouped_opts) < 4:
+                cand = lines[j].strip()
+                if cand.startswith("- "):
+                    cand = cand[2:].strip()
+                letter = expected_letters[len(grouped_opts)]
+                if re.match(rf"^{letter}[.)]\s+", cand, re.IGNORECASE):
+                    grouped_opts.append(cand)
+                    j += 1
+                else:
+                    break
+            next_cand = lines[j].strip() if j < len(lines) else ""
+            has_e = bool(re.match(r"^(?:[-*]\s+)?e[.)]\s+", next_cand, re.IGNORECASE))
+            if (
+                len(grouped_opts) == 4
+                and not has_e
+                and max(len(o) for o in grouped_opts) <= 45
+                and spec.question_layout.mcq_option_layout in ("horizontal", "two_column")
+            ):
+                _render_mcq_options(doc, grouped_opts, spec)
+                last_was_numbered_question = False
+                i = j
+                continue
 
         # Subquestions (a. ..., b. ...)
         if re.match(r"^[a-z][.)]\s+", stripped, re.IGNORECASE):
@@ -769,7 +988,9 @@ def render_markdown_with_layout_spec(
             p.paragraph_format.left_indent = Inches(spec.question_layout.subquestion_indent_inches)
             p.paragraph_format.space_before = Pt(1)
             p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.line_spacing = spec.typography.line_spacing
             _add_inline_runs(p, stripped, spec.typography.font_family, spec.typography.body_size_pt)
+            last_was_numbered_question = False
             i += 1
             continue
 
@@ -777,16 +998,17 @@ def render_markdown_with_layout_spec(
         p = doc.add_paragraph()
         p.paragraph_format.space_before = Pt(1)
         p.paragraph_format.space_after = Pt(spec.typography.space_after_pt)
-        marks_m = re.search(r"(\*\*\[(\d+)\]\*\*|\[\d+\])\s*$", stripped)
-        if marks_m and spec.question_layout.marks_alignment == "right":
-            left_part = stripped[: marks_m.start()].rstrip()
-            marks_part = marks_m.group(1).replace("**", "")
+        p.paragraph_format.line_spacing = spec.typography.line_spacing
+        marks_split = _extract_trailing_marks(stripped)
+        if marks_split and spec.question_layout.marks_alignment == "right":
+            left_part, marks_part = marks_split
             p.paragraph_format.tab_stops.add_tab_stop(usable_width, WD_TAB_ALIGNMENT.RIGHT)
             _add_inline_runs(p, left_part, spec.typography.font_family, spec.typography.body_size_pt)
             r_tab = p.add_run("\t" + marks_part)
             _set_run_font(r_tab, spec.typography.font_family, spec.typography.body_size_pt, bold=True)
         else:
             _add_inline_runs(p, stripped, spec.typography.font_family, spec.typography.body_size_pt)
+        last_was_numbered_question = bool(re.match(r"^\d+[.)]\s+", stripped))
         i += 1
 
     doc.save(str(output_docx_path))

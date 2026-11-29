@@ -226,3 +226,107 @@ def test_end_to_end_reference_docx_sidecar_fidelity(tmp_path: pathlib.Path):
         md_path.unlink(missing_ok=True)
         layout_path.unlink(missing_ok=True)
         docx_path.unlink(missing_ok=True)
+
+
+def test_natural_markdown_renders_full_reference_layout_in_docx(tmp_path: pathlib.Path):
+    """
+    Verify natural AI-written Markdown (no HEADER_BLOCK comment, key-value metadata lines,
+    bold Instructions heading, ## SECTION: A, **Q1) ... [5]**, multi-line a-d MCQs)
+    still renders a real metadata table, centered 3-col header with logo, separate
+    bold-italic 1) instructions, centered uppercase sections, right-aligned tab-stop marks,
+    and horizontal 4-col MCQ tables.
+    """
+    logo_file = tmp_path / "logo.png"
+    # Minimal 1x1 valid PNG
+    logo_file.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    spec = ReferenceLayoutSpec(
+        header=HeaderSpec(
+            logo_path=str(logo_file),
+            logo_width_inches=0.69,
+            logo_height_inches=0.91,
+            logo_position="left",
+            text_align="center",
+            bold_lines=True,
+        ),
+        metadata_table=MetadataTableSpec(
+            enabled=True,
+            num_columns=3,
+            column_widths_inches=[3.0, 1.4, 1.6],
+            borders="none",
+            bold_labels=True,
+        ),
+        question_layout=QuestionLayoutSpec(marks_alignment="right", mcq_option_layout="horizontal"),
+        sections=SectionSpec(uppercase=True, align="center", page_break_before=False),
+    )
+    spec.instructions.numbering_style = "1)"
+    spec.instructions.bold = True
+    spec.instructions.italic = True
+
+    natural_md = (
+        "# Progressive Education Society's\n"
+        "## Modern College (Autonomous)\n"
+        "**End Semester Examination: Nov 2026**\n\n"
+        "- **Program:** B.Sc. Computer Science\n"
+        "- **Semester:** IV\n"
+        "- **SET:** A\n"
+        "- **Marks:** 35\n"
+        "- **Time:** 2 Hr\n"
+        "- **Course:** Operating Systems I\n\n"
+        "**Instructions to the candidate:**\n\n"
+        "1. All sections are compulsory.\n"
+        "2. Figures to the right indicate full marks.\n\n"
+        "## section: a\n\n"
+        "**Q1) Solve the following Multiple-Choice Question [5]**\n\n"
+        "1. Which component manages hardware?\n"
+        "a. Shell\n"
+        "b. Kernel\n"
+        "c. Linker\n"
+        "d. Loader\n\n"
+        "## section: b\n\n"
+        "Q2) Attempt ANY FOUR: [8]\n\n"
+        "a. Define PCB.\n"
+    )
+
+    out_docx = tmp_path / "natural_rendered.docx"
+    render_markdown_with_layout_spec(natural_md, spec, out_docx)
+    validate_generated_docx(out_docx)
+
+    doc = Document(str(out_docx))
+
+    # 1. Header: 3-column symmetric table with logo in col 0 and centered text in col 1
+    hdr_tbl = doc.tables[0]
+    assert len(hdr_tbl.columns) == 3
+    assert hdr_tbl.rows[0].cells[0].width == hdr_tbl.rows[0].cells[2].width
+    assert hdr_tbl.rows[0].cells[1].paragraphs[0].alignment == 1  # CENTER
+    assert len(hdr_tbl._tbl.xpath(".//w:drawing")) == 1
+
+    # 2. Metadata: real 3-column table with bold labels (not flattened paragraphs)
+    meta_tbl = doc.tables[1]
+    assert len(meta_tbl.columns) == 3
+    assert any(r.bold for r in meta_tbl.rows[0].cells[0].paragraphs[0].runs)
+
+    # 3. Instructions: separate paragraphs with 1) and 2) numbering and bold+italic
+    instr_paras = [p for p in doc.paragraphs if p.text.startswith(("1) ", "2) "))]
+    assert len(instr_paras) == 2
+    assert all(r.bold and r.italic for p in instr_paras for r in p.runs if r.text.strip())
+
+    # 4. Sections: uppercase and centered
+    sec_paras = [p for p in doc.paragraphs if p.text in ("SECTION: A", "SECTION: B")]
+    assert len(sec_paras) == 2
+    assert all(p.alignment == 1 for p in sec_paras)
+
+    # 5. Marks: real right-aligned tab stop on Q1) and Q2)
+    q1_para = next(p for p in doc.paragraphs if "Q1)" in p.text)
+    assert "\t[5]" in q1_para.text
+    assert len(q1_para.paragraph_format.tab_stops) >= 1
+
+    # 6. MCQ horizontal table (4 columns) from multi-line a-d options
+    mcq_tbl = doc.tables[2]
+    assert len(mcq_tbl.columns) == 4
+    assert mcq_tbl.rows[0].cells[1].text.strip() == "b. Kernel"
+
+
